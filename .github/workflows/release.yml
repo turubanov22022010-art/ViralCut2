@@ -150,11 +150,11 @@ jobs:
           $ErrorActionPreference = "Stop"
           $res = "app/src-tauri/resources"
           New-Item -ItemType Directory -Force -Path "$res/models" | Out-Null
-          Write-Host "Downloading Whisper small-q5_1 model (~190 MB)..."
-          curl.exe -fL --retry 5 --retry-delay 5 --retry-all-errors -o "$res/models/ggml-small-q5_1.bin" "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin"
+          Write-Host "Downloading Whisper large-v3-turbo-q5_0 model (~574 MB)..."
+          curl.exe -fL --retry 5 --retry-delay 5 --retry-all-errors -o "$res/models/ggml-large-v3-turbo-q5_0.bin" "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin"
           if ($LASTEXITCODE -ne 0) { throw "Whisper model download failed (curl exit $LASTEXITCODE)" }
-          $bytes = (Get-Item "$res/models/ggml-small-q5_1.bin").Length
-          if ($bytes -lt 100MB) { throw "Whisper model too small: $bytes bytes" }
+          $bytes = (Get-Item "$res/models/ggml-large-v3-turbo-q5_0.bin").Length
+          if ($bytes -lt 400MB) { throw "Whisper model too small: $bytes bytes" }
           Write-Host "Whisper model OK: $([math]::Round($bytes / 1MB)) MB"
 
       # ── macOS resources (Intel x86_64 & Apple Silicon arm64) ──
@@ -202,10 +202,10 @@ jobs:
           file "$RES/whisper/whisper-cli"
           rm -rf whisper_src whisper_build
 
-          echo "Downloading Whisper small-q5_1 model (~190 MB)..."
-          curl -fL --retry 5 --retry-delay 5 --retry-all-errors "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin" -o "$RES/models/ggml-small-q5_1.bin"
-          MODEL_BYTES=$(stat -f%z "$RES/models/ggml-small-q5_1.bin")
-          if [ "$MODEL_BYTES" -lt 100000000 ]; then
+          echo "Downloading Whisper large-v3-turbo-q5_0 model (~574 MB)..."
+          curl -fL --retry 5 --retry-delay 5 --retry-all-errors "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin" -o "$RES/models/ggml-large-v3-turbo-q5_0.bin"
+          MODEL_BYTES=$(stat -f%z "$RES/models/ggml-large-v3-turbo-q5_0.bin")
+          if [ "$MODEL_BYTES" -lt 400000000 ]; then
             echo "Whisper model too small: $MODEL_BYTES bytes" >&2
             exit 1
           fi

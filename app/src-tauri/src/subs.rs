@@ -3,7 +3,7 @@
 use crate::ffmpeg::{ensure_file, Toolchain};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -289,8 +289,13 @@ pub fn format_srt(cues: &[Cue]) -> String {
 /// Возвращает уже готовый кэшированный Transcript для источника, если он есть на диске.
 pub fn cached_transcript(source: &Path, preferred_lang: &str) -> Option<Transcript> {
     let cache = ensure_cache_dir().ok()?;
-    let norm_pref = normalize_lang(preferred_lang).unwrap_or_else(|_| "auto".to_string());
-    for lang in [norm_pref.as_str(), "ru", "auto", "en"] {
+    let norm_pref = normalize_lang(preferred_lang).unwrap_or_else(|_| "ru".to_string());
+    let langs: &[&str] = match norm_pref.as_str() {
+        "ru" => &["ru"],
+        "en" => &["en"],
+        _ => &["ru", "auto"],
+    };
+    for &lang in langs {
         let Ok(path) = cache_path(&cache, source, lang) else {
             continue;
         };
@@ -314,6 +319,97 @@ pub fn cached_transcript(source: &Path, preferred_lang: &str) -> Option<Transcri
     None
 }
 
+#[cfg(windows)]
+fn win_short_path(path: &Path) -> Option<PathBuf> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    extern "system" {
+        fn GetShortPathNameW(
+            long_path: *const u16,
+            short_path: *mut u16,
+            buffer_len: u32,
+        ) -> u32;
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let needed = unsafe { GetShortPathNameW(wide.as_ptr(), std::ptr::null_mut(), 0) };
+    if needed == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; needed as usize];
+    let written = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), needed) };
+    if written == 0 || written >= needed {
+        return None;
+    }
+    buf.truncate(written as usize);
+    Some(PathBuf::from(std::ffi::OsString::from_wide(&buf)))
+}
+
+fn whisper_work_dir() -> PathBuf {
+    let primary = std::env::temp_dir().join("vc2w");
+    let _ = fs::create_dir_all(&primary);
+
+    #[cfg(windows)]
+    {
+        if primary.to_string_lossy().is_ascii() {
+            return primary;
+        }
+        if let Some(short) = win_short_path(&primary) {
+            if short.to_string_lossy().is_ascii() {
+                return short;
+            }
+        }
+        if let Some(public_dir) = std::env::var_os("PUBLIC") {
+            let fallback = PathBuf::from(public_dir).join("ViralCut2_tmp");
+            if fs::create_dir_all(&fallback).is_ok() && fallback.to_string_lossy().is_ascii() {
+                return fallback;
+            }
+        }
+    }
+
+    primary
+}
+
+fn whisper_arg_path(path: &Path) -> String {
+    #[cfg(windows)]
+    {
+        let s = path.to_string_lossy();
+        if s.is_ascii() {
+            return s.into_owned();
+        }
+        if let Some(short) = win_short_path(path) {
+            let short_s = short.to_string_lossy();
+            if short_s.is_ascii() {
+                return short_s.into_owned();
+            }
+        }
+        s.into_owned()
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_string_lossy().into_owned()
+    }
+}
+
+fn parse_detected_lang(line: &str) -> Option<String> {
+    let rest = line.split("auto-detected language:").nth(1)?;
+    let code = rest.split_whitespace().next()?.trim().to_ascii_lowercase();
+    if code != "ru" && code != "en" {
+        return None;
+    }
+    if let Some(p_part) = rest.split("p =").nth(1) {
+        let num: String = p_part
+            .trim()
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        if let Ok(prob) = num.parse::<f64>() {
+            if prob < 0.75 {
+                return None;
+            }
+        }
+    }
+    Some(code)
+}
+
 fn run_whisper_wav(
     tc: &Toolchain,
     tools: &WhisperTools,
@@ -321,17 +417,24 @@ fn run_whisper_wav(
     lang: &str,
     srt_path: &Path,
     on_pct: &mut dyn FnMut(f64),
-) -> Result<Vec<Cue>, String> {
+) -> Result<(Vec<Cue>, Option<String>), String> {
     match run_whisper_once(tc, tools, wav, lang, srt_path, false, on_pct) {
-        Ok(cues) => Ok(cues),
+        Ok(res) => Ok(res),
         Err(first_err) => {
             if crate::ffmpeg::cancel_requested() {
                 return Err(first_err);
             }
-            // Если GPU/Vulkan (Windows) или Metal (macOS) не запустился из-за драйвера —
-            // автоматически повторяем распознавание на CPU (-ng).
+            let is_whisper_cpp = tools
+                .cli
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.contains("whisper-cli"));
+            if !is_whisper_cpp {
+                return Err(first_err);
+            }
             let _ = fs::remove_file(srt_path);
-            run_whisper_once(tc, tools, wav, lang, srt_path, true, on_pct).map_err(|_| first_err)
+            run_whisper_once(tc, tools, wav, lang, srt_path, true, on_pct)
+                .map_err(|cpu_err| format!("{first_err} (CPU fallback: {cpu_err})"))
         }
     }
 }
@@ -344,29 +447,63 @@ fn run_whisper_once(
     srt_path: &Path,
     no_gpu: bool,
     on_pct: &mut dyn FnMut(f64),
-) -> Result<Vec<Cue>, String> {
-    let prefix = srt_path.with_extension("");
-    let prefix_str = prefix.to_string_lossy().into_owned();
+) -> Result<(Vec<Cue>, Option<String>), String> {
+    let work_dir = whisper_work_dir();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_srt = work_dir.join(format!("out-{}-{nanos}.srt", std::process::id()));
+    let prefix = tmp_srt.with_extension("");
+
+    let (model_arg, custom_cwd): (String, Option<PathBuf>) = {
+        let raw = whisper_arg_path(&tools.model);
+        #[cfg(windows)]
+        {
+            if !raw.is_ascii() {
+                if let (Some(parent), Some(fname)) = (tools.model.parent(), tools.model.file_name()) {
+                    if fname.to_string_lossy().is_ascii() {
+                        (fname.to_string_lossy().into_owned(), Some(parent.to_path_buf()))
+                    } else {
+                        (raw, None)
+                    }
+                } else {
+                    (raw, None)
+                }
+            } else {
+                (raw, None)
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            (raw, None)
+        }
+    };
+
     let threads = tc.limits.threads().to_string();
     let mut args: Vec<String> = vec![
         "-m".into(),
-        tools.model.to_string_lossy().into_owned(),
+        model_arg,
         "-f".into(),
-        wav.to_string_lossy().into_owned(),
+        whisper_arg_path(wav),
         "-l".into(),
         lang.to_string(),
         "-t".into(),
         threads,
         "-osrt".into(),
         "-of".into(),
-        prefix_str,
+        prefix.to_string_lossy().into_owned(),
         "-pp".into(),
     ];
     if no_gpu {
         args.push("-ng".into());
     }
 
-    let mut child = crate::resources::command(&tools.cli, tc.limits)
+    let mut cmd = crate::resources::command(&tools.cli, tc.limits);
+    if let Some(cwd) = custom_cwd {
+        cmd.current_dir(cwd);
+    }
+    let mut child = cmd
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -379,46 +516,95 @@ fn run_whisper_once(
             )
         })?;
 
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| "движок субтитров не отдал поток ошибок".to_string())?;
-    let stderr_reader = std::thread::spawn(move || {
-        let mut buf = String::new();
-        let _ = BufReader::new(stderr).read_to_string(&mut buf);
-        buf
+    let (tx, rx) = std::sync::mpsc::channel::<f64>();
+
+    let tx_err = tx.clone();
+    let stderr_handle = child.stderr.take().map(|stderr| {
+        std::thread::spawn(move || {
+            let mut tail: Vec<String> = Vec::new();
+            let mut detected_lang: Option<String> = None;
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                if let Some(pct) = parse_whisper_progress(&line) {
+                    let _ = tx_err.send(pct);
+                }
+                if detected_lang.is_none() {
+                    detected_lang = parse_detected_lang(&line);
+                }
+                tail.push(line);
+                if tail.len() > 16 {
+                    tail.remove(0);
+                }
+            }
+            (tail.join("
+"), detected_lang)
+        })
     });
 
-    if let Some(stdout) = child.stdout.take() {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if crate::ffmpeg::cancel_requested() {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = fs::remove_file(srt_path);
-                return Err("остановлено пользователем".to_string());
+    let tx_out = tx.clone();
+    let stdout_handle = child.stdout.take().map(|stdout| {
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Some(pct) = parse_whisper_progress(&line) {
+                    let _ = tx_out.send(pct);
+                }
             }
-            if let Some(percent) = parse_whisper_progress(&line) {
-                on_pct(percent);
+        })
+    });
+    drop(tx);
+
+    let mut max_pct = 0.0_f64;
+    loop {
+        if crate::ffmpeg::cancel_requested() {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = fs::remove_file(&tmp_srt);
+            return Err("остановлено пользователем".to_string());
+        }
+        match rx.recv_timeout(std::time::Duration::from_millis(120)) {
+            Ok(pct) => {
+                if pct > max_pct {
+                    max_pct = pct;
+                    on_pct(max_pct);
+                }
             }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
+
+    if let Some(h) = stdout_handle {
+        let _ = h.join();
+    }
+    let (err_tail, detected_lang) = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
 
     let status = child
         .wait()
         .map_err(|e| format!("не удалось дождаться завершения распознавания: {e}"))?;
-    let err = stderr_reader.join().unwrap_or_default();
 
     if !status.success() {
-        let _ = fs::remove_file(srt_path);
-        return Err(format!("ошибка распознавания речи: {}", tail_text(&err)));
+        let _ = fs::remove_file(&tmp_srt);
+        return Err(format!("ошибка распознавания речи: {}", tail_text(&err_tail)));
     }
-    if !srt_path.is_file() {
-        return Err(format!(
-            "движок субтитров не создал SRT по пути {}",
+    if !tmp_srt.is_file() {
+        return Ok((Vec::new(), detected_lang));
+    }
+
+    if let Some(parent) = srt_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    fs::copy(&tmp_srt, srt_path).map_err(|e| {
+        format!(
+            "не удалось сохранить SRT из {} в {}: {e}",
+            tmp_srt.display(),
             srt_path.display()
-        ));
-    }
-    load_cues_from_path(srt_path)
+        )
+    })?;
+    let _ = fs::remove_file(&tmp_srt);
+
+    let cues = load_cues_from_path(srt_path)?;
+    Ok((cues, detected_lang))
 }
 
 fn merge_time_windows(raw: &[(f64, f64)], media_dur: f64) -> Vec<(f64, f64)> {
@@ -536,6 +722,7 @@ pub fn transcribe_with_options(
         let total_wins = merged_wins.len();
         let mut combined_cues: Vec<Cue> = Vec::new();
         let mut completed_dur = 0.0f64;
+        let mut effective_lang = lang.clone();
 
         for (idx, &(w_start, w_end)) in merged_wins.iter().enumerate() {
             let w_dur = (w_end - w_start).max(0.3);
@@ -566,14 +753,19 @@ pub fn transcribe_with_options(
                 idx + 1,
                 total_wins
             );
-            let res = run_whisper_wav(tc, &tools, &wav, &lang, &seg_srt, &mut |wp| {
+            let res = run_whisper_wav(tc, &tools, &wav, &effective_lang, &seg_srt, &mut |wp| {
                 let cur = (base_share + span_share * (0.2 + (wp / 100.0) * 0.8)) * 95.0;
                 progress(cur.clamp(2.0, 98.0), &recog_msg);
             });
             let _ = fs::remove_file(&wav);
             let _ = fs::remove_file(&seg_srt);
             let _ = fs::remove_file(seg_srt.with_extension("words.json"));
-            let seg_cues = res?;
+            let (seg_cues, detected) = res?;
+            if effective_lang == "auto" && !seg_cues.is_empty() {
+                if let Some(dl) = detected {
+                    effective_lang = dl;
+                }
+            }
             for mut cue in seg_cues {
                 cue.start += w_start;
                 cue.end += w_start;
@@ -630,7 +822,12 @@ pub fn transcribe_with_options(
         progress(20.0 + percent * 0.78, "Локальное распознавание речи (офлайн Whisper)…");
     });
     let _ = fs::remove_file(&wav);
-    let cues = cues_res?;
+    let (cues, detected) = cues_res?;
+    let final_lang = if lang == "auto" {
+        detected.unwrap_or(lang)
+    } else {
+        lang
+    };
 
     if cues.is_empty() {
         let _ = fs::remove_file(&full_srt_path);
@@ -646,7 +843,7 @@ pub fn transcribe_with_options(
         lines: preview_lines(&cues, 3),
         segments: cues.len(),
         cached: false,
-        language: lang,
+        language: final_lang,
     })
 }
 
@@ -1275,7 +1472,7 @@ fn temp_path(extension: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    std::env::temp_dir().join(format!(
+    whisper_work_dir().join(format!(
         "viralcut2-{}-{nanos}.{extension}",
         std::process::id()
     ))
@@ -1562,10 +1759,11 @@ fn find_whisper_model() -> Result<PathBuf, String> {
 
     // 2. Модели ggml для whisper.cpp (в порядке приоритета).
     for name in [
+        "ggml-large-v3-turbo-q5_0.bin",
+        "ggml-large-v3-turbo.bin",
+        "ggml-medium-q5_0.bin",
         "ggml-small-q5_1.bin",
         "ggml-small.bin",
-        "ggml-medium-q5_0.bin",
-        "ggml-large-v3-turbo-q5_0.bin",
         "ggml-base.bin",
         "ggml-tiny.bin",
     ] {

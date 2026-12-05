@@ -55,7 +55,7 @@ jobs:
           done
           : > app/src-tauri/resources/whisper/whisper-cli
           : > app/src-tauri/resources/whisper/whisper-cli.exe
-          : > app/src-tauri/resources/models/ggml-small-q5_1.bin
+          : > app/src-tauri/resources/models/ggml-large-v3-turbo-q5_0.bin
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2

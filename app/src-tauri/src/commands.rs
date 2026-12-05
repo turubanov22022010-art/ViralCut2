@@ -344,7 +344,7 @@ pub fn start_analysis(
     let limit = ResourceLimit::from_option(resource_percent)?;
     let toolchain = Toolchain::discover_with(limit)?;
     let speech = use_speech.unwrap_or(false);
-    let lang = subs_lang.unwrap_or_else(|| "auto".to_string());
+    let lang = subs_lang.unwrap_or_else(|| "ru".to_string());
     begin_job("analyze", "Анализ…")?;
     let spawned = std::thread::Builder::new()
         .name("viralcut2-analysis".to_string())
@@ -573,7 +573,7 @@ pub fn start_transcribe(
 /// Подхватывает уже готовый локальный SRT из кэша для выбранного видео, если он есть.
 #[tauri::command]
 pub fn cached_transcript(path: String, lang: Option<String>) -> Option<subs::Transcript> {
-    subs::cached_transcript(Path::new(path.trim()), lang.as_deref().unwrap_or("auto"))
+    subs::cached_transcript(Path::new(path.trim()), lang.as_deref().unwrap_or("ru"))
 }
 
 /// Импорт готового файла субтитров `.srt` с диска.
