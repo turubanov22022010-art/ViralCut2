@@ -3,7 +3,6 @@
 use crate::ffmpeg::Toolchain;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::process::Command;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,7 +23,7 @@ pub struct MediaInfo {
 pub fn probe(tc: &Toolchain, path: &Path) -> Result<MediaInfo, String> {
     crate::ffmpeg::ensure_file(path)?;
 
-    let output = Command::new(&tc.ffprobe)
+    let output = crate::resources::command(&tc.ffprobe, tc.limits)
         .args([
             "-v",
             "error",

@@ -1,5 +1,4 @@
 use std::path::PathBuf;
-use std::process::Command;
 use std::time::Instant;
 
 use serde::Serialize;
@@ -20,7 +19,7 @@ pub struct BenchResult {
 }
 
 fn list_encoders(ffmpeg: &PathBuf) -> Result<String, String> {
-    let output = Command::new(ffmpeg)
+    let output = crate::resources::command(ffmpeg, crate::resources::ResourceLimit::default())
         .args(["-hide_banner", "-encoders"])
         .output()
         .map_err(|e| format!("ffmpeg не запустился: {e}"))?;
@@ -42,7 +41,7 @@ enum Input {
 fn encode_once(ffmpeg: &PathBuf, encoder: &str, out: &PathBuf, input: &Input) -> Result<u64, String> {
     let start = Instant::now();
     let is_vulkan = encoder == "h264_vulkan";
-    let mut cmd = Command::new(ffmpeg);
+    let mut cmd = crate::resources::command(ffmpeg, crate::resources::ResourceLimit::default());
     cmd.args(["-y", "-v", "error"]);
     if is_vulkan {
         cmd.args(["-init_hw_device", "vulkan=vk:0", "-filter_hw_device", "vk"]);

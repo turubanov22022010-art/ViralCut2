@@ -1,6 +1,6 @@
 [package]
 name = "viralcut2"
-version = "1.0.2"
+version = "1.0.5"
 description = "ViralCut2 — вертикальные клипы из длинных видео"
 edition = "2021"
 
