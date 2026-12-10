@@ -27,6 +27,7 @@ pub fn run() {
 
 fn run_app() -> Result<(), String> {
     tauri::Builder::default()
+        .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             if let Ok(route) = std::env::var("VIRALCUT2_START") {
@@ -71,6 +72,7 @@ fn run_app() -> Result<(), String> {
             });
 
             if let Some(window) = app.get_webview_window("main") {
+                #[cfg(not(target_os = "android"))]
                 let _ = window.unminimize();
                 let _ = window.show();
                 let _ = window.set_focus();

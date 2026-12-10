@@ -109,6 +109,25 @@ fn nice_path() -> Option<PathBuf> {
 /// Готовая команда с понижением приоритета (`nice` на macOS/Linux, `BELOW_NORMAL`/`IDLE` на Windows)
 /// и жёстким лимитом пулов потоков (`OMP/MKL/OPENBLAS/VECLIB/ORT`), если ползунок ниже 100 %.
 pub fn command(program: &Path, limit: ResourceLimit) -> Command {
+    #[cfg(target_os = "android")]
+    let mut cmd = {
+        // Android mounts app-native libraries from a no-exec directory. Run the
+        // packaged PIE binary through the system linker instead of execve().
+        let mut command = Command::new("/system/bin/linker64");
+        command.arg(program);
+        if let Some(parent) = program.parent() {
+            let mut paths = vec![parent.to_path_buf()];
+            if let Some(existing) = std::env::var_os("LD_LIBRARY_PATH") {
+                paths.extend(std::env::split_paths(&existing));
+            }
+            if let Ok(joined) = std::env::join_paths(paths) {
+                command.env("LD_LIBRARY_PATH", joined);
+            }
+        }
+        command
+    };
+
+    #[cfg(not(target_os = "android"))]
     let mut cmd = if let (Some(nice), level) = (nice_path(), limit.nice_level()) {
         if level > 0 {
             let mut c = Command::new(nice);

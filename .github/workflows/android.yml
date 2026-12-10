@@ -2,7 +2,7 @@ name: Android APK
 
 on:
   push:
-    branches: [android-port]
+    branches: [android-port, android-runtime-fixes, android-ffmpeg-integration]
   pull_request:
     branches: [android-port]
   workflow_dispatch:
@@ -77,12 +77,94 @@ jobs:
         working-directory: app/src-tauri
         run: npx --yes @tauri-apps/cli@^2 android init
 
+      - name: Patch Android native runtime packaging
+        working-directory: app/src-tauri
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+
+          gradle = Path("gen/android/app/build.gradle.kts")
+          text = gradle.read_text()
+          if "useLegacyPackaging" not in text:
+              text = text.replace(
+                  "android {",
+                  """android {
+              packaging {
+                  jniLibs {
+                      useLegacyPackaging = true
+                  }
+              }""",
+                  1,
+              )
+              gradle.write_text(text)
+
+          manifest = Path("gen/android/app/src/main/AndroidManifest.xml")
+          text = manifest.read_text()
+          if "android.permission.INTERNET" not in text:
+              text = text.replace(
+                  "<application",
+                  '<uses-permission android:name="android.permission.INTERNET" />\n    <application',
+                  1,
+              )
+          if "android:usesCleartextTraffic" not in text:
+              text = text.replace(
+                  "<application",
+                  '<application android:usesCleartextTraffic="true"',
+                  1,
+              )
+          manifest.write_text(text)
+          print("Enabled extracted native libraries and loopback HTTP for media preview.")
+          PY
+
+      - name: Bundle LGPL FFmpeg for Android ARM64
+        working-directory: app/src-tauri
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="/tmp/ffmpeg-android-arm64.tar.xz"
+          url="https://github.com/tqk2811/FFmpegBuild/releases/download/Release-2026-08-10/ffmpeg-n9.0-2-g03d9533176-android-arm64-v8a-lgpl-shared-full.tar.xz"
+          curl --fail --location --retry 3 "$url" -o "$archive"
+          echo "1829a9222ad55d863cd5b2a468832925d457108a5f76e07c6ef7671bf62193c8  $archive" | sha256sum --check
+          mkdir -p /tmp/viralcut2-ffmpeg
+          tar -xJf "$archive" -C /tmp/viralcut2-ffmpeg
+          ffmpeg_bin="$(find /tmp/viralcut2-ffmpeg -type f -path '*/bin/ffmpeg' -print -quit)"
+          ffprobe_bin="$(find /tmp/viralcut2-ffmpeg -type f -path '*/bin/ffprobe' -print -quit)"
+          test -n "$ffmpeg_bin" && test -n "$ffprobe_bin"
+          jni_dir="gen/android/app/src/main/jniLibs/arm64-v8a"
+          assets_dir="gen/android/app/src/main/assets"
+          mkdir -p "$jni_dir" "$assets_dir"
+          install -m 0644 "$ffmpeg_bin" "$jni_dir/libffmpeg_exec.so"
+          install -m 0644 "$ffprobe_bin" "$jni_dir/libffprobe_exec.so"
+          find /tmp/viralcut2-ffmpeg -type f -name '*.so' -exec cp -f {} "$jni_dir/" \;
+          license_file="$(find /tmp/viralcut2-ffmpeg -type f -iname 'LICENSE.txt' -print -quit)"
+          test -n "$license_file"
+          cp "$license_file" "$assets_dir/FFmpeg-LICENSE.txt"
+          echo "Packaged Android FFmpeg:"
+          ls -lh "$jni_dir"
+
       - name: Build debug APK (ARM64)
         working-directory: app/src-tauri
         env:
           ANDROID_HOME: ${{ env.ANDROID_HOME }}
           NDK_HOME: ${{ env.NDK_HOME }}
-        run: npx --yes @tauri-apps/cli@^2 android build --apk --debug --target aarch64
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            echo "Android Gradle build attempt ${attempt}/3"
+            if npx --yes @tauri-apps/cli@^2 android build --apk --debug --target aarch64; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              delay=$((attempt * 30))
+              echo "Build failed; retrying in ${delay}s (helps recover from Maven Central HTTP 429)."
+              sleep "$delay"
+            fi
+          done
+          echo "Android build failed after 3 attempts."
+          exit 1
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

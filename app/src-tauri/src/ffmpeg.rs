@@ -404,6 +404,8 @@ fn read_full_frame(reader: &mut BufReader<ChildStdout>, buf: &mut [u8]) -> Resul
 fn bin_name(base: &str) -> String {
     if cfg!(target_os = "windows") {
         format!("{base}.exe")
+    } else if cfg!(target_os = "android") {
+        format!("lib{base}_exec.so")
     } else {
         base.to_string()
     }
@@ -488,6 +490,13 @@ fn candidates_for(name: &str, tried: &mut Vec<PathBuf>) -> Vec<PathBuf> {
             tried.push(p);
         }
     };
+
+    #[cfg(target_os = "android")]
+    if let Some(native_paths) = env::var_os("LD_LIBRARY_PATH") {
+        for dir in env::split_paths(&native_paths) {
+            push(dir.join(name));
+        }
+    }
 
     if let Ok(exe) = env::current_exe() {
         if let Some(dir) = exe.parent() {
