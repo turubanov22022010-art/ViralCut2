@@ -2,7 +2,7 @@ name: Android APK
 
 on:
   push:
-    branches: [android-port]
+    branches: [android-port, android-runtime-fixes]
   pull_request:
     branches: [android-port]
   workflow_dispatch:
