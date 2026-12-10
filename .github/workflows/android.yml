@@ -2,7 +2,7 @@ name: Android APK
 
 on:
   push:
-    branches: [android-port, android-runtime-fixes]
+    branches: [android-port, android-runtime-fixes, android-ffmpeg-integration]
   pull_request:
     branches: [android-port]
   workflow_dispatch:
@@ -76,6 +76,33 @@ jobs:
       - name: Generate Android project
         working-directory: app/src-tauri
         run: npx --yes @tauri-apps/cli@^2 android init
+
+      - name: Bundle LGPL FFmpeg for Android ARM64
+        working-directory: app/src-tauri
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="/tmp/ffmpeg-android-arm64.tar.xz"
+          url="https://github.com/tqk2811/FFmpegBuild/releases/download/Release-2026-08-10/ffmpeg-n9.0-2-g03d9533176-android-arm64-v8a-lgpl-shared-full.tar.xz"
+          curl --fail --location --retry 3 "$url" -o "$archive"
+          echo "1829a9222ad55d863cd5b2a468832925d457108a5f76e07c6ef7671bf62193c8  $archive" | sha256sum --check
+          mkdir -p /tmp/viralcut2-ffmpeg
+          tar -xJf "$archive" -C /tmp/viralcut2-ffmpeg
+          ffmpeg_bin="$(find /tmp/viralcut2-ffmpeg -type f -path '*/bin/ffmpeg' -print -quit)"
+          ffprobe_bin="$(find /tmp/viralcut2-ffmpeg -type f -path '*/bin/ffprobe' -print -quit)"
+          test -n "$ffmpeg_bin" && test -n "$ffprobe_bin"
+          jni_dir="gen/android/app/src/main/jniLibs/arm64-v8a"
+          assets_dir="gen/android/app/src/main/assets"
+          mkdir -p "$jni_dir" "$assets_dir"
+          install -m 0644 "$ffmpeg_bin" "$jni_dir/libffmpeg_exec.so"
+          install -m 0644 "$ffprobe_bin" "$jni_dir/libffprobe_exec.so"
+          find /tmp/viralcut2-ffmpeg -type f -name '*.so' -exec cp -f {} "$jni_dir/" \;
+          license_file="$(find /tmp/viralcut2-ffmpeg -type f -iname 'LICENSE.txt' -print -quit)"
+          if [ -n "$license_file" ]; then
+            cp "$license_file" "$assets_dir/FFmpeg-LICENSE.txt"
+          fi
+          echo "Packaged Android FFmpeg:"
+          ls -lh "$jni_dir"
 
       - name: Build debug APK (ARM64)
         working-directory: app/src-tauri
