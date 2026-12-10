@@ -122,6 +122,30 @@ fn token() -> String {
 }
 
 fn content_type(path: &Path) -> &'static str {
+    // Android SAF imports may not expose the original display name, so imported
+    // MOV/MKV/WebM files can have a temporary ".mp4" suffix. Sniff common
+    // container signatures before falling back to the extension.
+    let mut header = [0u8; 64];
+    if let Ok(mut file) = std::fs::File::open(path) {
+        let read = file.read(&mut header).unwrap_or(0);
+        let bytes = &header[..read];
+        if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+            if &bytes[8..12] == b"qt  " {
+                return "video/quicktime";
+            }
+            return "video/mp4";
+        }
+        if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"AVI " {
+            return "video/x-msvideo";
+        }
+        if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+            if bytes.windows(4).any(|window| window == b"webm") {
+                return "video/webm";
+            }
+            return "video/x-matroska";
+        }
+    }
+
     match path
         .extension()
         .and_then(|e| e.to_str())
