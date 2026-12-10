@@ -27,6 +27,7 @@ pub fn run() {
 
 fn run_app() -> Result<(), String> {
     tauri::Builder::default()
+        .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             if let Ok(route) = std::env::var("VIRALCUT2_START") {
