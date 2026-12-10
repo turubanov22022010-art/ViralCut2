@@ -16,7 +16,8 @@ use crate::subs::{self, Transcript};
 use crate::ytdlp::{self, DownloadRequest};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::io::{Read, Write};
+use std::io::Write;
+#[cfg(target_os = "android")]
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
