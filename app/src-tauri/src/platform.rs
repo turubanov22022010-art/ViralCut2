@@ -20,6 +20,16 @@ pub fn open_path(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Android не открывает произвольные локальные каталоги через стандартный
+/// desktop-opener. Экспорт остаётся в приложении; UI получает понятную ошибку.
+#[cfg(target_os = "android")]
+pub fn open_path(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err(format!("папка не найдена: {}", path.display()));
+    }
+    Err("Открытие папки системным файловым менеджером пока не поддерживается на Android".to_string())
+}
+
 /// Android не предоставляет xdg-open. Для URL запускаем системный Activity
 /// через Activity Manager; это не требует root и передаёт управление браузеру.
 #[cfg(target_os = "android")]
