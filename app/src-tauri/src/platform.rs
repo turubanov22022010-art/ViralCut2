@@ -1,8 +1,9 @@
-//! Платформенные мелочи: открыть папку в Finder/Explorer.
+//! Платформенные действия: открыть папку или URL в системном приложении.
 
 use std::path::Path;
 use std::process::Command;
 
+#[cfg(not(target_os = "android"))]
 pub fn open_path(path: &Path) -> Result<(), String> {
     if !path.exists() {
         return Err(format!("папка не найдена: {}", path.display()));
@@ -19,6 +20,26 @@ pub fn open_path(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Android не предоставляет xdg-open. Для URL запускаем системный Activity
+/// через Activity Manager; это не требует root и передаёт управление браузеру.
+#[cfg(target_os = "android")]
+pub fn open_url(url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("разрешены только http/https ссылки".to_string());
+    }
+    let status = Command::new("/system/bin/am")
+        .args(["start", "-a", "android.intent.action.VIEW", "-d", trimmed])
+        .status()
+        .map_err(|e| format!("не удалось открыть ссылку {trimmed}: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("Android не смог открыть ссылку {trimmed}"))
+    }
+}
+
+#[cfg(not(target_os = "android"))]
 pub fn open_url(url: &str) -> Result<(), String> {
     let trimmed = url.trim();
     if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
@@ -60,7 +81,7 @@ fn opener() -> Command {
     Command::new("explorer")
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
 fn opener() -> Command {
     Command::new("xdg-open")
 }
