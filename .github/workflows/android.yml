@@ -105,7 +105,7 @@ jobs:
           if "android.permission.INTERNET" not in text:
               text = text.replace(
                   "<application",
-                  '<uses-permission android:name="android.permission.INTERNET" />\\n    <application',
+                  '<uses-permission android:name="android.permission.INTERNET" />\n    <application',
                   1,
               )
           if "android:usesCleartextTraffic" not in text:
