@@ -69,19 +69,20 @@ jobs:
         with:
           workspaces: app/src-tauri -> target
 
-      - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2" --locked
+      - name: Install prebuilt Tauri CLI
+        working-directory: app/web
+        run: npx --yes @tauri-apps/cli@^2 --version
 
       - name: Generate Android project
         working-directory: app/src-tauri
-        run: cargo tauri android init
+        run: npx --yes @tauri-apps/cli@^2 android init
 
       - name: Build debug APK (ARM64)
         working-directory: app/src-tauri
         env:
           ANDROID_HOME: ${{ env.ANDROID_HOME }}
           NDK_HOME: ${{ env.NDK_HOME }}
-        run: cargo tauri android build --apk --debug --target aarch64
+        run: npx --yes @tauri-apps/cli@^2 android build --apk --debug --target aarch64
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
