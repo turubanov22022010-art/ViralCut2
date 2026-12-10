@@ -668,7 +668,7 @@ pub fn export(
                 clip_percent: percent,
             });
         });
-        if rendered.is_err() && is_auto_encoder && encoder != "libx264" && !crate::ffmpeg::cancel_requested() {
+        if rendered.is_err() && is_auto_encoder && encoder != "libx264" && !cfg!(target_os = "android") && !crate::ffmpeg::cancel_requested() {
             let _ = fs::remove_file(&output);
             let sw_args = build_for_encoder("libx264");
             rendered = tc.run_with_progress(&sw_args, out_duration, &mut |percent| {
@@ -764,12 +764,15 @@ fn encoder_name(raw: Option<&str>) -> Result<&'static str, String> {
                 Ok("h264_videotoolbox")
             } else if cfg!(target_os = "windows") {
                 Ok("h264_mf")
+            } else if cfg!(target_os = "android") {
+                Ok("h264_mediacodec")
             } else {
                 Ok("libx264")
             }
         }
         "cpu" | "x264" | "libx264" => Ok("libx264"),
         "videotoolbox" | "h264_videotoolbox" => Ok("h264_videotoolbox"),
+        "mediacodec" | "h264_mediacodec" => Ok("h264_mediacodec"),
         "mf" | "mediafoundation" | "h264_mf" => Ok("h264_mf"),
         "nvenc" | "h264_nvenc" => Ok("h264_nvenc"),
         "amf" | "h264_amf" => Ok("h264_amf"),
@@ -812,6 +815,9 @@ pub fn probe_best_gpu_encoder(ffmpeg: &Path) -> &'static str {
         if cfg!(target_os = "macos") {
             return "h264_videotoolbox";
         }
+        if cfg!(target_os = "android") {
+            return "h264_mediacodec";
+        }
         if !cfg!(target_os = "windows") {
             return "libx264";
         }
@@ -850,6 +856,8 @@ pub fn detect_available_encoders(ffmpeg: &Path) -> Vec<String> {
             ("mf", "h264_mf"),
             ("libx264", "libx264"),
         ]
+    } else if cfg!(target_os = "android") {
+        &[("mediacodec", "h264_mediacodec"), ("openh264", "libopenh264")]
     } else {
         &[("libx264", "libx264")]
     };
