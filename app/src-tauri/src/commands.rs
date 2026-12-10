@@ -1493,7 +1493,7 @@ fn selected_file_to_path(
         std::fs::create_dir_all(&import_dir)
             .map_err(|e| format!("не удалось создать временную папку: {e}"))?;
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH)
-            .unwrap_or_default().as_millis();
+            .unwrap_or_default().as_nanos();
         let safe_ext = extension.trim_start_matches('.').to_ascii_lowercase();
         let destination = import_dir.join(format!("import_{stamp}.{safe_ext}"));
         let mut output = std::fs::File::create(&destination)
