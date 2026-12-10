@@ -30,3 +30,5 @@ Manager. Opening a desktop-style output folder is intentionally reported as
 unsupported until a proper Android document-tree / share flow is implemented;
 Android apps must not assume desktop file-manager commands or unrestricted
 filesystem paths.
+
+The CI SDK bootstrap installs `platform-tools` explicitly; the obsolete SDK `tools` package is not requested.
