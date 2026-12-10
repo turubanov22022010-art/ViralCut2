@@ -4,6 +4,10 @@ version = "1.0.5"
 description = "ViralCut2 — вертикальные клипы из длинных видео"
 edition = "2021"
 
+[lib]
+name = "viralcut2_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
