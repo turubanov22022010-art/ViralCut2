@@ -1,5 +1,4 @@
-//! ViralCut2 — файл или ссылка → моменты → вертикальные клипы
-//! с субтитрами, всё локально.
+//! ViralCut2 — Android and desktop Tauri entry point.
 
 mod analyze;
 mod bench;
@@ -18,19 +17,17 @@ mod ytdlp;
 
 use tauri::{Emitter, LogicalSize, Manager};
 
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).col#[cfg_attr(mobile, tauri::mobile_entry_point)]
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if let Err(err) = run_app() {
         eprintln!("ViralCut2 не запустился: {err}");
         std::process::exit(1);
     }
 }
+
 fn run_app() -> Result<(), String> {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        // Диагностический вход: VIRALCUT2_START="demo=1&view=editor" открывает
-        // нужный экран — так снимаются скриншоты шести шагов без кликов.
         .setup(|app| {
             if let Ok(route) = std::env::var("VIRALCUT2_START") {
                 let route = route.trim().trim_start_matches('?').to_string();
@@ -38,12 +35,12 @@ fn run_app() -> Result<(), String> {
                     if let Some(window) = app.get_webview_window("main") {
                         let _ = window.eval(&format!(
                             "window.location.replace('/?{}')",
-                            route.replace('\'', "")
+                            route.replace('\\'', "")
                         ));
                     }
                 }
             }
-            /* Живой прогресс: ядро само пушит события, фронт не опрашивает job_status. */
+
             let job_handle = app.handle().clone();
             std::thread::spawn(move || {
                 let mut last: Option<String> = None;
@@ -66,34 +63,36 @@ fn run_app() -> Result<(), String> {
                     std::thread::sleep(std::time::Duration::from_millis(120));
                 }
             });
+
             let stats_handle = app.handle().clone();
             std::thread::spawn(move || loop {
                 let _ = stats_handle.emit("stats:update", crate::resources::stats());
                 std::thread::sleep(std::time::Duration::from_secs(2));
             });
-            /* Окно могли свернуть/закрыть в прошлой сессии: показываем и
-               возвращаем нормальный размер, иначе macOS восстановит пустую полосу. */
+
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
                 let _ = window.show();
                 let _ = window.set_focus();
             }
-            /* macOS восстанавливает старый кадр окна уже после setup:
-               через полсекунды возвращаем нормальный размер принудительно. */
-            let handle = app.handle().clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(600));
-                if let Some(window) = handle.get_webview_window("main") {
-                    let outer = window.outer_size().unwrap_or_default();
-                    if outer.height < 400 {
-                        let _ = window.set_size(LogicalSize::new(1440_u32, 900_u32));
+
+            #[cfg(not(target_os = "android"))]
+            {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(600));
+                    if let Some(window) = handle.get_webview_window("main") {
+                        let outer = window.outer_size().unwrap_or_default();
+                        if outer.height < 400 {
+                            let _ = window.set_size(LogicalSize::new(1440_u32, 900_u32));
+                        }
+                        let _ = window.center();
+                        let _ = window.unminimize();
+                        let _ = window.show();
+                        let _ = window.set_focus();
                     }
-                    let _ = window.center();
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
-            });
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -141,8 +140,6 @@ fn run_app() -> Result<(), String> {
         .build(tauri::generate_context!())
         .map_err(|err| format!("ошибка запуска окна: {err}"))?
         .run(|app_handle, event| {
-            /* Клик по иконке в Dock после закрытия окна — снова показываем его.
-               Событие Reopen есть только в macOS-сборке Tauri. */
             #[cfg(target_os = "macos")]
             {
                 if let tauri::RunEvent::Reopen { .. } = event {
