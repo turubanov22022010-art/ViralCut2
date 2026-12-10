@@ -35,7 +35,7 @@ fn run_app() -> Result<(), String> {
                     if let Some(window) = app.get_webview_window("main") {
                         let _ = window.eval(&format!(
                             "window.location.replace('/?{}')",
-                            route.replace('\\'', "")
+                            route.replace("'", "")
                         ));
                     }
                 }
