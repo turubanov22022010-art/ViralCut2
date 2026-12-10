@@ -4,6 +4,7 @@
   "version": "1.0.5",
   "identifier": "app.viralcut2",
   "build": {
+    "beforeBuildCommand": "npm --prefix ../web run build",
     "frontendDist": "../web/dist"
   },
   "app": {
