@@ -149,7 +149,22 @@ jobs:
         env:
           ANDROID_HOME: ${{ env.ANDROID_HOME }}
           NDK_HOME: ${{ env.NDK_HOME }}
-        run: npx --yes @tauri-apps/cli@^2 android build --apk --debug --target aarch64
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            echo "Android Gradle build attempt ${attempt}/3"
+            if npx --yes @tauri-apps/cli@^2 android build --apk --debug --target aarch64; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              delay=$((attempt * 30))
+              echo "Build failed; retrying in ${delay}s (helps recover from Maven Central HTTP 429)."
+              sleep "$delay"
+            fi
+          done
+          echo "Android build failed after 3 attempts."
+          exit 1
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
