@@ -16,9 +16,11 @@ use crate::subs::{self, Transcript};
 use crate::ytdlp::{self, DownloadRequest};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use std::io::{Read, Write};
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::sync::Mutex;
-use tauri::AppHandle;
-use tauri_plugin_dialog::DialogExt;
+use tauri::{AppHandle, Manager};
+use tauri_plugin_dialog::{DialogExt, FilePath};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -247,8 +249,9 @@ pub async fn pick_second(app: AppHandle) -> Result<Option<String>, String> {
 /// Несколько вторых видео сразу — чтобы пополнить библиотеку за один раз.
 #[tauri::command]
 pub async fn pick_seconds(app: AppHandle) -> Result<Vec<String>, String> {
+    let dialog_app = app.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || {
-        let mut builder = app.dialog().file().set_title("Вторые видео");
+        let mut builder = dialog_app.dialog().file().set_title("Вторые видео");
         for (name, extensions) in video_filters() {
             let refs: Vec<&str> = extensions.iter().map(String::as_str).collect();
             builder = builder.add_filter(&name, &refs);
@@ -258,15 +261,12 @@ pub async fn pick_seconds(app: AppHandle) -> Result<Vec<String>, String> {
     .await
     .map_err(|e| format!("диалог не открылся: {e}"))?;
 
-    Ok(picked
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|file| {
-            file.into_path()
-                .ok()
-                .map(|p| p.to_string_lossy().into_owned())
-        })
-        .collect())
+    let mut paths = Vec::new();
+    for file in picked.unwrap_or_default() {
+        let path = selected_file_to_path(&app, file, "mp4")?;
+        paths.push(path.to_string_lossy().into_owned());
+    }
+    Ok(paths)
 }
 
 /// Баннер — только PNG (у него должна быть альфа).
@@ -297,16 +297,29 @@ pub async fn pick_cookies(app: AppHandle) -> Result<Option<String>, String> {
 /// Выбор папки сохранения готовых клипов.
 #[tauri::command]
 pub async fn pick_output_dir(app: AppHandle) -> Result<Option<String>, String> {
-    let picked = tauri::async_runtime::spawn_blocking(move || {
-        app.dialog()
-            .file()
-            .set_title("Папка для сохранения клипов")
-            .blocking_pick_folder()
-    })
-    .await
-    .map_err(|e| format!("диалог выбора папки не открылся: {e}"))?;
+    #[cfg(target_os = "android")]
+    {
+        let dir = app.path().video_dir()
+            .map_err(|e| format!("не удалось получить папку Movies: {e}"))?
+            .join("ViralCut2");
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("не удалось создать папку экспорта: {e}"))?;
+        return Ok(Some(dir.to_string_lossy().into_owned()));
+    }
 
-    Ok(picked.and_then(|f| f.into_path().ok()).map(|p| p.to_string_lossy().into_owned()))
+    #[cfg(not(target_os = "android"))]
+    {
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            app.dialog()
+                .file()
+                .set_title("Папка для сохранения клипов")
+                .blocking_pick_folder()
+        })
+        .await
+        .map_err(|e| format!("диалог выбора папки не открылся: {e}"))?;
+
+        Ok(picked.and_then(|f| f.into_path().ok()).map(|p| p.to_string_lossy().into_owned()))
+    }
 }
 
 /// Быстрое извлечение реальной звуковой волны (0..=100, до 720 столбцов) для таймлайна.
@@ -1436,9 +1449,15 @@ async fn dialog_pick(
     filters: Vec<(String, Vec<String>)>,
     title: &str,
 ) -> Result<Option<PathBuf>, String> {
+    let extension = filters.first()
+        .and_then(|(_, extensions)| extensions.first())
+        .map(String::as_str)
+        .unwrap_or("bin")
+        .to_string();
     let title = title.to_string();
+    let dialog_app = app.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || {
-        let mut builder = app.dialog().file().set_title(title);
+        let mut builder = dialog_app.dialog().file().set_title(title);
         for (name, extensions) in &filters {
             let refs: Vec<&str> = extensions.iter().map(String::as_str).collect();
             builder = builder.add_filter(name, &refs);
@@ -1449,11 +1468,46 @@ async fn dialog_pick(
     .map_err(|e| format!("диалог не открылся: {e}"))?;
 
     match picked {
-        Some(file) => file
-            .into_path()
-            .map(Some)
-            .map_err(|e| format!("не удалось получить путь из диалога: {e}")),
+        Some(file) => selected_file_to_path(&app, file, &extension).map(Some),
         None => Ok(None),
+    }
+}
+
+/// Преобразует выбранный Android content:// URI во временный файл приложения.
+/// FFmpeg и остальной Rust-код работают с обычным путём внутри sandbox.
+fn selected_file_to_path(
+    app: &AppHandle,
+    file: FilePath,
+    extension: &str,
+) -> Result<PathBuf, String> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri_plugin_fs::FsExt;
+
+        let mut input = app.fs().open(file, tauri_plugin_fs::OpenOptions::new())
+            .map_err(|e| format!("не удалось прочитать выбранный файл Android: {e}"))?;
+        let import_dir = app.path().app_cache_dir()
+            .map_err(|e| format!("не удалось получить кэш приложения: {e}"))?
+            .join("imports");
+        std::fs::create_dir_all(&import_dir)
+            .map_err(|e| format!("не удалось создать временную папку: {e}"))?;
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH)
+            .unwrap_or_default().as_millis();
+        let safe_ext = extension.trim_start_matches('.').to_ascii_lowercase();
+        let destination = import_dir.join(format!("import_{stamp}.{safe_ext}"));
+        let mut output = std::fs::File::create(&destination)
+            .map_err(|e| format!("не удалось создать временный файл: {e}"))?;
+        std::io::copy(&mut input, &mut output)
+            .map_err(|e| format!("не удалось скопировать выбранный файл: {e}"))?;
+        output.flush().map_err(|e| format!("не удалось сохранить временный файл: {e}"))?;
+        Ok(destination)
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, extension);
+        file.into_path()
+            .map_err(|e| format!("не удалось получить путь из диалога: {e}"))
     }
 }
 
