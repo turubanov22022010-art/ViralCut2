@@ -72,6 +72,7 @@ fn run_app() -> Result<(), String> {
             });
 
             if let Some(window) = app.get_webview_window("main") {
+                #[cfg(not(target_os = "android"))]
                 let _ = window.unminimize();
                 let _ = window.show();
                 let _ = window.set_focus();
