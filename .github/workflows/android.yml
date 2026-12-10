@@ -77,6 +77,47 @@ jobs:
         working-directory: app/src-tauri
         run: npx --yes @tauri-apps/cli@^2 android init
 
+      - name: Patch Android native runtime packaging
+        working-directory: app/src-tauri
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+
+          gradle = Path("gen/android/app/build.gradle.kts")
+          text = gradle.read_text()
+          if "useLegacyPackaging" not in text:
+              text = text.replace(
+                  "android {",
+                  """android {
+              packaging {
+                  jniLibs {
+                      useLegacyPackaging = true
+                  }
+              }""",
+                  1,
+              )
+              gradle.write_text(text)
+
+          manifest = Path("gen/android/app/src/main/AndroidManifest.xml")
+          text = manifest.read_text()
+          if "android.permission.INTERNET" not in text:
+              text = text.replace(
+                  "<application",
+                  '<uses-permission android:name="android.permission.INTERNET" />\\n    <application',
+                  1,
+              )
+          if "android:usesCleartextTraffic" not in text:
+              text = text.replace(
+                  "<application",
+                  '<application android:usesCleartextTraffic="true"',
+                  1,
+              )
+          manifest.write_text(text)
+          print("Enabled extracted native libraries and loopback HTTP for media preview.")
+          PY
+
       - name: Bundle LGPL FFmpeg for Android ARM64
         working-directory: app/src-tauri
         shell: bash
@@ -98,9 +139,8 @@ jobs:
           install -m 0644 "$ffprobe_bin" "$jni_dir/libffprobe_exec.so"
           find /tmp/viralcut2-ffmpeg -type f -name '*.so' -exec cp -f {} "$jni_dir/" \;
           license_file="$(find /tmp/viralcut2-ffmpeg -type f -iname 'LICENSE.txt' -print -quit)"
-          if [ -n "$license_file" ]; then
-            cp "$license_file" "$assets_dir/FFmpeg-LICENSE.txt"
-          fi
+          test -n "$license_file"
+          cp "$license_file" "$assets_dir/FFmpeg-LICENSE.txt"
           echo "Packaged Android FFmpeg:"
           ls -lh "$jni_dir"
 
